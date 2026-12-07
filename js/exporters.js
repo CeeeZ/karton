@@ -18,6 +18,7 @@ function num(v) {
 function escapePdfText(str) {
   // Keep clean WinAnsi/ASCII for universal PDF Helvetica compatibility
   const normalized = str
+    .replace(/×/g, 'x')
     .replace(/ą/g, 'a').replace(/Ą/g, 'A')
     .replace(/ć/g, 'c').replace(/Ć/g, 'C')
     .replace(/ę/g, 'e').replace(/Ę/g, 'E')
@@ -28,6 +29,27 @@ function escapePdfText(str) {
     .replace(/ź/g, 'z').replace(/Ź/g, 'Z')
     .replace(/ż/g, 'z').replace(/Ż/g, 'Z');
   return normalized.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+
+function estimateHelveticaWidth(text, fontSizePt, bold = false) {
+  let units = 0;
+  for (const ch of text) {
+    if ('ilI1.,|:;! '.includes(ch)) units += 0.29;
+    else if ('frtj()[]'.includes(ch)) units += 0.35;
+    else if ('mwMW'.includes(ch)) units += 0.84;
+    else if (ch >= 'A' && ch <= 'Z') units += 0.68;
+    else if (ch >= '0' && ch <= '9') units += 0.56;
+    else units += 0.53;
+  }
+  return units * fontSizePt * (bold ? 1.04 : 1.0);
+}
+
+function escapeXml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /**
@@ -190,7 +212,53 @@ export function generatePDFBytes(geometry, config) {
     cmds.push('EMC');
   }
 
-  // Layer 4: Crop Marks & Spec Footer
+  // Layer 4: Panel Labels (when enabled)
+  if (config.showPanelLabels && geometry.panels && geometry.panels.length > 0) {
+    cmds.push('/OC /OCLabels BDC');
+    for (const p of geometry.panels) {
+      const minSide = Math.min(p.w, p.h);
+      if (minSide < 9) continue;
+      const fsMm = Math.max(2.6, Math.min(5.2, minSide * 0.16));
+      const fsPt = fsMm * PT_PER_MM;
+      const subFsPt = fsPt * 0.76;
+      const cxPt = toPdfX(p.cx);
+      const cyPt = toPdfY(p.cy);
+      const showSub = minSide > 22;
+
+      const labelText = escapePdfText(p.label);
+      const subText = escapePdfText(p.sub);
+      const wLabel = estimateHelveticaWidth(labelText, fsPt, true);
+      const wSub = estimateHelveticaWidth(subText, subFsPt, false);
+
+      cmds.push('q');
+      if (p.rotated) {
+        cmds.push(`1 0 0 1 ${num(cxPt)} ${num(cyPt)} cm 0 1 -1 0 0 0 cm`);
+      } else {
+        cmds.push(`1 0 0 1 ${num(cxPt)} ${num(cyPt)} cm`);
+      }
+
+      const labelY = showSub ? fsPt * 0.22 : -fsPt * 0.34;
+      cmds.push('0.2 0.25 0.33 rg');
+      cmds.push('BT');
+      cmds.push(`/F2 ${num(fsPt)} Tf`);
+      cmds.push(`${num(-wLabel / 2)} ${num(labelY)} Td`);
+      cmds.push(`(${labelText}) Tj`);
+      cmds.push('ET');
+
+      if (showSub) {
+        cmds.push('0.39 0.45 0.55 rg');
+        cmds.push('BT');
+        cmds.push(`/F1 ${num(subFsPt)} Tf`);
+        cmds.push(`${num(-wSub / 2)} ${num(-fsPt * 0.92)} Td`);
+        cmds.push(`(${subText}) Tj`);
+        cmds.push('ET');
+      }
+      cmds.push('Q');
+    }
+    cmds.push('EMC');
+  }
+
+  // Layer 5: Crop Marks & Spec Footer
   if (config.includeCropMarks || config.includeExportInfo) {
     cmds.push('/OC /OCMarks BDC');
     cmds.push('0.2 0.2 0.2 RG 0.2 0.2 0.2 rg');
@@ -223,14 +291,14 @@ export function generatePDFBytes(geometry, config) {
   const streamBytes = encoder.encode(streamBody);
 
   // Assemble PDF objects
-  // 1: Catalog, 2: Pages, 3: Page, 4: Content Stream, 5: Font, 6..9: OCG Layers, 10: Info
+  // 1: Catalog, 2: Pages, 3: Page, 4: Stream, 5: Helvetica, 6..9: OCGs, 10: Info, 11: OCG Labels, 12: Helvetica-Bold
   const objects = [
     // 1: Catalog
-    `<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R 8 0 R 9 0 R] /D << /Name (Druk) /Order [6 0 R 7 0 R 8 0 R 9 0 R] /ON [6 0 R 7 0 R 8 0 R 9 0 R] >> >> >>`,
+    `<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R 8 0 R 11 0 R 9 0 R] /D << /Name (Druk) /Order [6 0 R 7 0 R 8 0 R 11 0 R 9 0 R] /ON [6 0 R 7 0 R 8 0 R 11 0 R 9 0 R] >> >> >>`,
     // 2: Pages
     `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`,
     // 3: Page
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(pageWPt)} ${num(pageHPt)}] /BleedBox [${num(bleedX1)} ${num(bleedY1)} ${num(bleedX2)} ${num(bleedY2)}] /TrimBox [${num(trimX1)} ${num(trimY1)} ${num(trimX2)} ${num(trimY2)}] /Resources << /Font << /F1 5 0 R >> /Properties << /OCBleed 6 0 R /OCCut 7 0 R /OCCrease 8 0 R /OCMarks 9 0 R >> >> /Contents 4 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(pageWPt)} ${num(pageHPt)}] /BleedBox [${num(bleedX1)} ${num(bleedY1)} ${num(bleedX2)} ${num(bleedY2)}] /TrimBox [${num(trimX1)} ${num(trimY1)} ${num(trimX2)} ${num(trimY2)}] /Resources << /Font << /F1 5 0 R /F2 12 0 R >> /Properties << /OCBleed 6 0 R /OCCut 7 0 R /OCCrease 8 0 R /OCMarks 9 0 R /OCLabels 11 0 R >> >> /Contents 4 0 R >>`,
     // 4: Stream
     `<< /Length ${streamBytes.length} >>\nstream\n${streamBody}endstream`,
     // 5: Helvetica font
@@ -242,6 +310,10 @@ export function generatePDFBytes(geometry, config) {
     `<< /Type /OCG /Name (Znaczniki - Marks) >>`,
     // 10: Info
     `<< /Title (Wykrojnik kartonu ${fmtNum(geometry.params.W)}x${fmtNum(geometry.params.D)}x${fmtNum(geometry.params.H)} mm) /Creator (KartonStudio) /Producer (KartonStudio Vector Prepress Engine 300 DPI) >>`,
+    // 11: OCG Panel Labels
+    `<< /Type /OCG /Name (Etykiety scianek - Labels) >>`,
+    // 12: Helvetica-Bold font
+    `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>`,
   ];
 
   const chunks = [];
@@ -361,6 +433,34 @@ export function generateEPSString(geometry, config) {
     }
   }
 
+  // Panel labels (EPS)
+  if (config.showPanelLabels && geometry.panels && geometry.panels.length > 0) {
+    lines.push('% Layer: Panel Labels');
+    for (const p of geometry.panels) {
+      const minSide = Math.min(p.w, p.h);
+      if (minSide < 9) continue;
+      const fsPt = Math.max(2.6, Math.min(5.2, minSide * 0.16)) * PT_PER_MM;
+      const subFsPt = fsPt * 0.76;
+      const showSub = minSide > 22;
+      const labelText = escapePdfText(p.label);
+      const subText = escapePdfText(p.sub);
+
+      lines.push('gsave');
+      lines.push(`${num(toPsX(p.cx))} ${num(toPsY(p.cy))} translate`);
+      if (p.rotated) lines.push('90 rotate');
+      lines.push('0.2 0.25 0.33 setrgbcolor');
+      lines.push(`/Helvetica-Bold findfont ${num(fsPt)} scalefont setfont`);
+      const labelY = showSub ? fsPt * 0.22 : -fsPt * 0.34;
+      lines.push(`(${labelText}) dup stringwidth pop -2 div ${num(labelY)} moveto show`);
+      if (showSub) {
+        lines.push('0.39 0.45 0.55 setrgbcolor');
+        lines.push(`/Helvetica findfont ${num(subFsPt)} scalefont setfont`);
+        lines.push(`(${subText}) dup stringwidth pop -2 div ${num(-fsPt * 0.92)} moveto show`);
+      }
+      lines.push('grestore');
+    }
+  }
+
   // Crop marks & info
   if (config.includeCropMarks || config.includeExportInfo) {
     lines.push('% Layer: Marks');
@@ -435,6 +535,31 @@ export function generateSVGString(geometry, config) {
     for (const poly of geometry.internalCuts) {
       const d = poly.map((p, i) => `${i === 0 ? 'M' : 'L'}${tx(p.x)},${ty(p.y)}`).join(' ');
       parts.push(`    <path d="${d}" />`);
+    }
+    parts.push(`  </g>`);
+  }
+
+  // Panel labels layer (SVG)
+  if (config.showPanelLabels && geometry.panels && geometry.panels.length > 0) {
+    parts.push(`  <g id="layer-labels" font-family="IBM Plex Sans, Helvetica, Arial, sans-serif" text-anchor="middle" dominant-baseline="central">`);
+    for (const p of geometry.panels) {
+      const minSide = Math.min(p.w, p.h);
+      if (minSide < 9) continue;
+      const fs = Math.max(2.6, Math.min(5.2, minSide * 0.16));
+      const showSub = minSide > 22;
+      const transform = p.rotated
+        ? `translate(${tx(p.cx)},${ty(p.cy)}) rotate(-90)`
+        : `translate(${tx(p.cx)},${ty(p.cy)})`;
+      parts.push(`    <g transform="${transform}">`);
+      parts.push(
+        `      <text x="0" y="${showSub ? num(-fs * 0.55) : '0'}" font-size="${num(fs)}" font-weight="600" fill="#334155">${escapeXml(p.label)}</text>`
+      );
+      if (showSub) {
+        parts.push(
+          `      <text x="0" y="${num(fs * 0.72)}" font-size="${num(fs * 0.76)}" font-weight="400" fill="#64748b">${escapeXml(p.sub)}</text>`
+        );
+      }
+      parts.push(`    </g>`);
     }
     parts.push(`  </g>`);
   }
@@ -589,6 +714,34 @@ export async function generatePNG300Blob(geometry, config) {
         else ctx.lineTo(toPxX(p.x), toPxY(p.y));
       });
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Panel labels (PNG 300 DPI)
+  if (config.showPanelLabels && geometry.panels && geometry.panels.length > 0) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const p of geometry.panels) {
+      const minSide = Math.min(p.w, p.h);
+      if (minSide < 9) continue;
+      const fsMm = Math.max(2.6, Math.min(5.2, minSide * 0.16));
+      const fsPx = fsMm * pxPerMm;
+      const showSub = minSide > 22;
+
+      ctx.save();
+      ctx.translate(toPxX(p.cx), toPxY(p.cy));
+      if (p.rotated) ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = '#334155';
+      ctx.font = `600 ${Math.round(fsPx)}px "IBM Plex Sans", Helvetica, Arial, sans-serif`;
+      ctx.fillText(p.label, 0, showSub ? -fsPx * 0.55 : 0);
+      if (showSub) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = `400 ${Math.round(fsPx * 0.76)}px "IBM Plex Sans", Helvetica, Arial, sans-serif`;
+        ctx.fillText(p.sub, 0, fsPx * 0.72);
+      }
+      ctx.restore();
     }
     ctx.restore();
   }
