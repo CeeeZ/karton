@@ -513,11 +513,11 @@ export class Box3DViewer {
   }
 
   /**
-   * Staged realistic folding choreography:
-   * 0.00 -> 0.38 : Glue flap & main vertical body walls fold into tube
-   * 0.34 -> 0.64 : Top & bottom dust flaps fold inward
-   * 0.58 -> 0.86 : Top & bottom lids close over dust flaps
-   * 0.78 -> 1.00 : Angular tuck-in flaps insert inside cavity (na wcisk)
+   * Staged realistic folding choreography (zero panel collisions):
+   * 0.00 -> 0.36 : Glue flap & main vertical body walls fold into tube
+   * 0.34 -> 0.56 : Top & bottom side dust flaps fold fully inward FIRST
+   * 0.56 -> 0.78 : Angular tuck-in flaps pre-bend inward for clean insertion
+   * 0.60 -> 0.98 : Top & bottom main lids close over dust flaps, tucking flaps inside
    */
   applyFold(progress) {
     this.foldProgress = Math.max(0, Math.min(1, progress));
@@ -529,9 +529,9 @@ export class Box3DViewer {
 
     const halfPi = Math.PI / 2;
 
-    // Stage 1: Glue flap & vertical walls
-    const sGlue = smoothstep(0.0, 0.25, p);
-    const sWalls = smoothstep(0.04, 0.42, p);
+    // Stage 1: Glue flap & vertical walls form the closed rectangular tube
+    const sGlue = smoothstep(0.0, 0.20, p);
+    const sWalls = smoothstep(0.04, 0.34, p);
     const wallClearance = Math.max(0.008, thickness * 2.0 * SCALE);
     h.gluePivot.rotation.y = sGlue * halfPi;
     h.gluePivot.position.x = W * SCALE - sGlue * wallClearance;
@@ -539,8 +539,8 @@ export class Box3DViewer {
     h.rightPivot.rotation.y = sWalls * halfPi;
     h.backPivot.rotation.y = sWalls * halfPi;
 
-    // Stage 2: Dust flaps (tuck cleanly underneath main lids with zero z-fighting)
-    const sDust = smoothstep(0.36, 0.65, p);
+    // Stage 2: Side dust flaps fold fully inward (0.34 -> 0.54) BEFORE main lids start closing
+    const sDust = smoothstep(0.34, 0.54, p);
     const dustInset = sDust * wallClearance;
     h.topLeftDustPivot.rotation.x = -sDust * halfPi;
     h.topRightDustPivot.rotation.x = -sDust * halfPi;
@@ -552,21 +552,23 @@ export class Box3DViewer {
     h.botLeftDustPivot.position.y = dustInset;
     h.botRightDustPivot.position.y = dustInset;
 
-    // Stage 3: Main Lids
-    const sLid = smoothstep(0.58, 0.86, p);
+    // Stage 3 & 4: Main lids close over dust flaps while tuck flaps pre-bend & flex cleanly inside rim
+    const sTuck = smoothstep(0.52, 0.72, p);
+    const sLid = smoothstep(0.58, 0.98, p);
+    const tuckFlex = Math.sin(sLid * Math.PI) * 0.42; // Realistic flex past 90 deg while clearing wall rim
+    const tuckAngle = sTuck * halfPi + tuckFlex;
+    const tuckInset = sTuck * wallClearance;
+
     h.topLidPivot.rotation.x = -sLid * halfPi;
     h.botLidPivot.rotation.x = sLid * halfPi;
 
-    // Stage 4: Angular Tuck-In Flaps (inset smoothly inside the cavity so they never poke through walls)
-    const sTuck = smoothstep(0.76, 1.0, p);
-    const tuckInset = sTuck * wallClearance;
-    h.topTuckPivot.rotation.x = -sTuck * halfPi;
+    h.topTuckPivot.rotation.x = -tuckAngle;
     h.topTuckPivot.position.y = D * SCALE - tuckInset;
-    h.botTuckPivot.rotation.x = sTuck * halfPi;
+    h.botTuckPivot.rotation.x = tuckAngle;
     h.botTuckPivot.position.y = -D * SCALE + tuckInset;
 
     // Smooth pose transition: flat on drafting table while tube forms -> rises upright as lids close
-    const sStand = smoothstep(0.42, 0.88, p);
+    const sStand = smoothstep(0.34, 0.78, p);
 
     // Center of flat dieline in frontGroup local coords:
     const flatCenterX = (W + (W + glueWidth) / 2) * 0.5 * SCALE;
